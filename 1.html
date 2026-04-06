@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <title>小五英文 3D 狙擊手</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: "Microsoft JhengHei", sans-serif; background: #000; }
+        
+        /* UI 層 */
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none; z-index: 10;
+            display: flex; flex-direction: column; align-items: center;
+        }
+        #stats {
+            width: 100%; display: flex; justify-content: space-around;
+            padding: 20px; color: white; font-size: 24px; font-weight: bold;
+            text-shadow: 2px 2px 4px #000;
+        }
+        #question-box {
+            margin-top: 20px; padding: 10px 40px;
+            background: rgba(0, 0, 0, 0.6); border: 3px solid gold;
+            border-radius: 50px; color: #fff; font-size: 32px;
+        }
+        #question-box span { color: gold; font-weight: bold; }
+
+        /* 準心與開鏡 */
+        #crosshair {
+            position: absolute; top: 50%; left: 50%; width: 20px; height: 20px;
+            transform: translate(-50%, -50%); border: 2px solid #00ff00; border-radius: 50%;
+        }
+        #scope-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: radial-gradient(circle, transparent 25%, black 70%);
+            display: none; z-index: 5;
+        }
+
+        /* 選單 */
+        #menu {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85); display: flex; flex-direction: column;
+            justify-content: center; align-items: center; color: white; z-index: 100;
+        }
+        .btn {
+            padding: 15px 40px; font-size: 24px; background: #28a745; color: white;
+            border: none; border-radius: 10px; cursor: pointer; margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui-layer">
+    <div id="stats">
+        <div>時間: <span id="timer">45</span>s</div>
+        <div>得分: <span id="score">0</span></div>
+    </div>
+    <div id="question-box">請射擊：<span id="current-task">---</span></div>
+</div>
+
+<div id="crosshair"></div>
+<div id="scope-overlay"></div>
+
+<div id="menu">
+    <h1 style="color: gold; font-size: 42px;">小五英文 3D 瞄準挑戰</h1>
+    <p>看上方的<b>中文題目</b>，在空間中找出正確的<b>英文單字</b>！</p>
+    <p>W,A,S,D 移動 | 滑鼠射擊 | <b>按住空白鍵開鏡</b></p>
+    <button class="btn" id="start-btn">進入遊戲</button>
+</div>
+
+<script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+        }
+    }
+</script>
+
+<script type="module">
+    import * as THREE from 'three';
+    import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+    // 1. 題庫設定 (國小五年級程度)
+    const quizData = [
+        { en: "Apple", zh: "蘋果" }, { en: "Tiger", zh: "老虎" },
+        { en: "Doctor", zh: "醫生" }, { en: "Kitchen", zh: "廚房" },
+        { en: "Monday", zh: "星期一" }, { en: "Spring", zh: "春天" },
+        { en: "Student", zh: "學生" }, { en: "Weather", zh: "天氣" },
+        { en: "Bread", zh: "麵包" }, { en: "Family", zh: "家人" }
+    ];
+
+    let scene, camera, renderer, controls;
+    let score = 0, timeLeft = 45, gameActive = false;
+    let targets = [];
+    let currentQuiz = null;
+
+    const scoreEl = document.getElementById('score');
+    const timerEl = document.getElementById('timer');
+    const taskEl = document.getElementById('current-task');
+    const scopeOverlay = document.getElementById('scope-overlay');
+    const menu = document.getElementById('menu');
+
+    let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+    const velocity = new THREE.Vector3();
+    const direction = new THREE.Vector3();
+    let prevTime = performance.now();
+
+    function init() {
+        scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x111122); // 深色背景讓字體更明顯
+        scene.fog = new THREE.Fog(0x111122, 10, 80);
+
+        camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        // 燈光
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.8);
+        scene.add(ambientLight);
+
+        // 地板
+        const grid = new THREE.GridHelper(200, 50, 0x4444ff, 0x222244);
+        grid.position.y = -2;
+        scene.add(grid);
+
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        controls = new PointerLockControls(camera, document.body);
+        document.getElementById('start-btn').addEventListener('click', () => controls.lock());
+
+        controls.addEventListener('lock', () => {
+            menu.style.display = 'none';
+            if (!gameActive) startGame();
+        });
+
+        window.addEventListener('keydown', (e) => {
+            if (e.code === 'KeyW') moveForward = true;
+            if (e.code === 'KeyS') moveBackward = true;
+            if (e.code === 'KeyA') moveLeft = true;
+            if (e.code === 'KeyD') moveRight = true;
+            if (e.code === 'Space') { camera.fov = 25; camera.updateProjectionMatrix(); scopeOverlay.style.display = 'block'; }
+        });
+
+        window.addEventListener('keyup', (e) => {
+            if (e.code === 'KeyW') moveForward = false;
+            if (e.code === 'KeyS') moveBackward = false;
+            if (e.code === 'KeyA') moveLeft = false;
+            if (e.code === 'KeyD') moveRight = false;
+            if (e.code === 'Space') { camera.fov = 75; camera.updateProjectionMatrix(); scopeOverlay.style.display = 'none'; }
+        });
+
+        window.addEventListener('mousedown', onShoot);
+        animate();
+    }
+
+    // 動態產生單字貼圖
+    function createTextTexture(text) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 512; canvas.height = 128;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, 512, 128);
+        ctx.fillStyle = '#000000';
+        ctx.font = 'bold 80px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText(text, 256, 90);
+        return new THREE.CanvasTexture(canvas);
+    }
+
+    function spawnTargets() {
+        // 一次產生多個單字讓玩家找
+        quizData.forEach((item, index) => {
+            const geometry = new THREE.BoxGeometry(4, 1.2, 0.1);
+            const material = new THREE.MeshPhongMaterial({ map: createTextTexture(item.en) });
+            const mesh = new THREE.Mesh(geometry, material);
+            
+            mesh.position.set(
+                (Math.random() - 0.5) * 60,
+                Math.random() * 5 + 1,
+                (Math.random() - 0.5) * 60
+            );
+            mesh.userData = { en: item.en };
+            scene.add(mesh);
+            targets.push(mesh);
+        });
+    }
+
+    function nextQuestion() {
+        currentQuiz = quizData[Math.floor(Math.random() * quizData.length)];
+        taskEl.innerText = currentQuiz.zh;
+    }
+
+    function onShoot() {
+        if (!controls.isLocked || !gameActive) return;
+
+        const raycaster = new THREE.Raycaster();
+        raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+        const intersects = raycaster.intersectObjects(targets);
+
+        if (intersects.length > 0) {
+            const hitObj = intersects[0].object;
+            if (hitObj.userData.en === currentQuiz.en) {
+                // 答對了
+                score += 10;
+                scoreEl.innerText = score;
+                // 閃爍效果後重置位置
+                hitObj.position.set((Math.random() - 0.5) * 60, Math.random() * 5, (Math.random() - 0.5) * 60);
+                nextQuestion();
+            } else {
+                // 射錯了，給個小懲罰或提示
+                taskEl.style.color = "red";
+                setTimeout(() => taskEl.style.color = "gold", 500);
+            }
+        }
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+        const time = performance.now();
+
+        if (controls.isLocked) {
+            const delta = (time - prevTime) / 1000;
+            velocity.x -= velocity.x * 10.0 * delta;
+            velocity.z -= velocity.z * 10.0 * delta;
+            
+            direction.z = Number(moveForward) - Number(moveBackward);
+            direction.x = Number(moveRight) - Number(moveLeft);
+            direction.normalize();
+
+            if (moveForward || moveBackward) velocity.z -= direction.z * 150.0 * delta;
+            if (moveLeft || moveRight) velocity.x -= direction.x * 150.0 * delta;
+
+            controls.moveRight(-velocity.x * delta);
+            controls.moveForward(-velocity.z * delta);
+
+            targets.forEach(t => {
+                t.lookAt(camera.position); // 讓單字永遠面向玩家
+            });
+        }
+        prevTime = time;
+        renderer.render(scene, camera);
+    }
+
+    function startGame() {
+        gameActive = true;
+        score = 0;
+        timeLeft = 45;
+        spawnTargets();
+        nextQuestion();
+
+        const timer = setInterval(() => {
+            timeLeft--;
+            timerEl.innerText = timeLeft;
+            if (timeLeft <= 0) {
+                clearInterval(timer);
+                gameActive = false;
+                controls.unlock();
+                menu.style.display = 'flex';
+                menu.innerHTML = `<h1>挑戰結束</h1><p>你的得分：${score}</p><button class="btn" onclick="location.reload()">再玩一次</button>`;
+            }
+        }, 1000);
+    }
+
+    init();
+</script>
+</body>
+</html>
